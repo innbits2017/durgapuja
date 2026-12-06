@@ -1,7 +1,6 @@
 
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase";
-import { requireSuperAdmin } from "@/lib/admin-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,10 +11,7 @@ const DOWNLOAD_FILE_NAME = "all-expense-bills.zip";
 
 export async function GET() {
   try {
-    // 1. Verify Super Admin access
-    await requireSuperAdmin();
-
-    // 2. Fetch archive record
+    // 1. Fetch the pre-generated archive record
     const { data: archive, error: archiveError } =
       await supabaseAdmin
         .from("expense_archives")
@@ -44,7 +40,7 @@ export async function GET() {
       );
     }
 
-    // 3. Verify archive is ready
+    // 2. Verify archive is ready
     if (archive.status !== "ready" || !archive.storage_path) {
       return NextResponse.json(
         {
@@ -57,7 +53,7 @@ export async function GET() {
       );
     }
 
-    // 4. Generate signed URL
+    // 3. Generate a short-lived signed URL
     const { data, error: signedUrlError } =
       await supabaseAdmin.storage
         .from(ARCHIVE_BUCKET)
@@ -78,20 +74,10 @@ export async function GET() {
       );
     }
 
-    // 5. Redirect browser to ZIP download
+    // 4. Redirect browser to ZIP download
     return NextResponse.redirect(data.signedUrl, 302);
 
   } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message === "FORBIDDEN"
-    ) {
-      return NextResponse.json(
-        { error: "Forbidden." },
-        { status: 403 }
-      );
-    }
-
     console.error("Download all bills error:", error);
 
     return NextResponse.json(
