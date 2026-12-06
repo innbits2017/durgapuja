@@ -2,12 +2,12 @@
 import { NextResponse } from "next/server";
 import JSZip from "jszip";
 import { supabaseAdmin } from "@/lib/supabase";
-import { createSupabaseServerClient } from "@/lib/supabase-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const BUCKET = "expense-bills";
+const MAX_EXPENSES = 200;
 
 function safeFileName(value: string) {
   return value
@@ -18,29 +18,17 @@ function safeFileName(value: string) {
 
 export async function POST(request: Request) {
   try {
-    // 1. Authenticate user
-    const supabase = await createSupabaseServerClient();
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: "Unauthorized. Please log in." },
-        { status: 401 }
-      );
-    }
-
-    // 2. Read selected expense IDs
+    // 1. Read selected expense IDs
     const formData = await request.formData();
 
     const expenseIds = [
       ...new Set(
         formData
           .getAll("expenseIds")
-          .filter((value): value is string => typeof value === "string")
+          .filter(
+            (value): value is string =>
+              typeof value === "string"
+          )
           .map((value) => value.trim())
           .filter(Boolean)
       ),
@@ -53,14 +41,16 @@ export async function POST(request: Request) {
       );
     }
 
-    if (expenseIds.length > 200) {
+    if (expenseIds.length > MAX_EXPENSES) {
       return NextResponse.json(
-        { error: "You can select a maximum of 200 expenses at once." },
+        {
+          error: `You can select a maximum of ${MAX_EXPENSES} expenses at once.`,
+        },
         { status: 400 }
       );
     }
 
-    // 3. Fetch selected expenses
+    // 2. Fetch selected expenses
     const { data: expenses, error: expenseError } =
       await supabaseAdmin
         .from("expenses")
@@ -78,16 +68,20 @@ export async function POST(request: Request) {
       );
     }
 
-    const foundIds = new Set(expenses.map((expense) => expense.id));
+    const foundIds = new Set(
+      expenses.map((expense) => expense.id)
+    );
 
     if (foundIds.size !== expenseIds.length) {
       return NextResponse.json(
-        { error: "One or more selected expenses could not be found." },
+        {
+          error: "One or more selected expenses could not be found.",
+        },
         { status: 400 }
       );
     }
 
-    // 4. Fetch attached bill documents
+    // 3. Fetch attached bill documents
     const { data: documents, error: documentError } =
       await supabaseAdmin
         .from("expense_documents")
@@ -98,7 +92,7 @@ export async function POST(request: Request) {
       throw documentError;
     }
 
-    // 5. Prepare ZIP
+    // 4. Prepare ZIP
     const zip = new JSZip();
     const usedNames = new Set<string>();
 
@@ -113,12 +107,15 @@ export async function POST(request: Request) {
       }
 
       const dotIndex = safeName.lastIndexOf(".");
-      const base = dotIndex > 0
-        ? safeName.slice(0, dotIndex)
-        : safeName;
-      const extension = dotIndex > 0
-        ? safeName.slice(dotIndex)
-        : "";
+      const base =
+        dotIndex > 0
+          ? safeName.slice(0, dotIndex)
+          : safeName;
+
+      const extension =
+        dotIndex > 0
+          ? safeName.slice(dotIndex)
+          : "";
 
       let counter = 2;
       let candidate = `${base}_${counter}${extension}`;
@@ -132,7 +129,10 @@ export async function POST(request: Request) {
       return candidate;
     }
 
-    async function addBill(path: string, fileName: string) {
+    async function addBill(
+      path: string,
+      fileName: string
+    ) {
       const { data, error } = await supabaseAdmin.storage
         .from(BUCKET)
         .download(path);
@@ -143,11 +143,15 @@ export async function POST(request: Request) {
         );
       }
 
-      zip.file(uniqueName(fileName), await data.arrayBuffer());
+      zip.file(
+        uniqueName(fileName),
+        await data.arrayBuffer()
+      );
+
       addedCount++;
     }
 
-    // 6. Add all document records
+    // 5. Add all document records
     for (const document of documents || []) {
       await addBill(
         document.file_path,
@@ -155,7 +159,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // 7. Add legacy bills not already represented in expense_documents
+    // 6. Add legacy bills not already represented
     for (const expense of expenses) {
       if (!expense.bill_path) continue;
 
@@ -167,7 +171,8 @@ export async function POST(request: Request) {
 
       if (alreadyAdded) continue;
 
-      const fallbackName = `${expense.title || "expense"}-${expense.id}-bill`;
+      const fallbackName =
+        `${expense.title || "expense"}-${expense.id}-bill`;
 
       await addBill(
         expense.bill_path,
@@ -177,12 +182,14 @@ export async function POST(request: Request) {
 
     if (!addedCount) {
       return NextResponse.json(
-        { error: "No bills were found for the selected expenses." },
+        {
+          error: "No bills were found for the selected expenses.",
+        },
         { status: 404 }
       );
     }
 
-    // 8. Generate ZIP
+    // 7. Generate ZIP
     const zipBuffer = await zip.generateAsync({
       type: "nodebuffer",
       compression: "DEFLATE",
@@ -191,17 +198,21 @@ export async function POST(request: Request) {
       },
     });
 
-    // 9. Return ZIP download
-    return new NextResponse(new Uint8Array(zipBuffer), {
-      status: 200,
-      headers: {
-        "Content-Type": "application/zip",
-        "Content-Disposition":
-          'attachment; filename="selected-expense-bills.zip"',
-        "Content-Length": String(zipBuffer.length),
-        "Cache-Control": "no-store",
-      },
-    });
+    // 8. Return ZIP download
+    return new NextResponse(
+      new Uint8Array(zipBuffer),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "application/zip",
+          "Content-Disposition":
+            'attachment; filename="selected-expense-bills.zip"',
+          "Content-Length": String(zipBuffer.length),
+          "Cache-Control": "no-store",
+        },
+      }
+    );
+
   } catch (error) {
     console.error("Selected bills ZIP error:", error);
 
